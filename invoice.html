@@ -13,19 +13,27 @@
   button { font:inherit; padding:6px 12px; margin:10px 6px 0 0; }
   #warn { color:#b00; white-space:pre-line; margin-top:8px; }
   #preview { height:100vh; overflow:auto; flex:1; padding:14px; box-sizing:border-box; }
+  #toggle { position:fixed; top:14px; left:383px; z-index:1; width:30px; margin:0; padding:6px 0; }
+  .collapsed #panel { display:none; }
+  .collapsed #toggle { left:14px; }
+  .item { border:1px solid #ccc; margin:8px 0 0; padding:4px 8px 8px; }
+  .item button { margin-top:8px; }
+  .item:only-child .remove { display:none; }
   svg { display:block; width:612pt; height:792pt; background:#fff; margin:auto; }
+  svg + svg { margin-top:14px; }
   svg text { font-family:Arial, "Liberation Sans", sans-serif; font-size:8px; fill:#000; white-space:pre; font-kerning:none; }
   dialog { width:640px; }
   @page { size:612pt 792pt; margin:0; }
   @media print {
     body { display:block; background:none; }
-    #panel, dialog { display:none !important; }
+    #panel, #toggle, dialog { display:none !important; }
     #preview { height:auto; overflow:visible; padding:0; }
-    svg { margin:0; print-color-adjust:exact; -webkit-print-color-adjust:exact; }
+    svg, svg + svg { margin:0; break-inside:avoid; print-color-adjust:exact; -webkit-print-color-adjust:exact; }
   }
 </style>
 </head>
 <body>
+<button type="button" id="toggle" aria-controls="panel"></button>
 <form id="panel" autocomplete="off">
   <button type="button" id="print">Save PDF</button>
   <button type="button" id="openSettings">Settings</button>
@@ -47,16 +55,11 @@
   <label>Address<textarea name="cAddress" rows="2"></textarea></label>
   <label>Country (EN / BG)<input name="cCountry"></label>
 
-  <h3>Service</h3>
-  <label>Description EN<textarea name="descEn" rows="2"></textarea></label>
-  <label>Description BG<textarea name="descBg" rows="2"></textarea></label>
+  <h3>Services</h3>
+  <div id="items"></div>
+  <button type="button" id="addItem">Add service</button>
+  <label>Reference: agreement, order (optional)<input name="reference"></label>
   <div class="row">
-    <label>Quantity<input type="number" step="any" min="0" name="qty"></label>
-    <label>Unit EN<input name="unitEn"></label>
-    <label>Unit BG<input name="unitBg"></label>
-  </div>
-  <div class="row">
-    <label>Unit price<input type="number" step="0.01" min="0" name="price"></label>
     <label>Currency<select name="currency"><option>USD</option><option>EUR</option></select></label>
     <label>1 EUR = … USD<input type="number" step="0.0001" min="0" name="rate"></label>
   </div>
@@ -69,6 +72,20 @@
 </form>
 
 <div id="preview"></div>
+
+<template id="itemTemplate">
+  <fieldset class="item">
+    <label>Description EN<textarea data-key="descEn" rows="2"></textarea></label>
+    <label>Description BG<textarea data-key="descBg" rows="2"></textarea></label>
+    <div class="row">
+      <label>Quantity<input type="number" step="any" min="0" data-key="qty"></label>
+      <label>Unit EN<input data-key="unitEn"></label>
+      <label>Unit BG<input data-key="unitBg"></label>
+    </div>
+    <label>Unit price<input type="number" step="0.01" min="0" data-key="price"></label>
+    <button type="button" class="remove">Remove</button>
+  </fieldset>
+</template>
 
 <dialog id="settings">
   <form method="dialog">
@@ -98,7 +115,8 @@ const SETTINGS_FIELDS = {
   slogan:['Footer slogan', ''],
   thanks:['Footer thanks', ''],
 };
-const BLANK = { qty:'1', unitEn:'service', unitBg:'услуга', currency:'USD', vatRate:'0' };
+const BLANK = { currency:'USD', vatRate:'0' };
+const BLANK_ITEM = { descEn:'', descBg:'', qty:'1', unitEn:'service', unitBg:'услуга', price:'' };
 const CUSTOMER_KEYS = ['cName','cId','cAddress','cCountry','vatRate','vatEn','vatBg','currency'];
 
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem('invoice-maker:' + k)) ?? d; } catch { return d; } };
@@ -156,6 +174,19 @@ function words(cents, cur) {
   ];
 }
 
+// ---------- services ----------
+const itemBox = document.getElementById('items');
+function addItem(item = {}) {
+  const row = document.getElementById('itemTemplate').content.firstElementChild.cloneNode(true);
+  for (const el of row.querySelectorAll('[data-key]')) el.value = item[el.dataset.key] ?? BLANK_ITEM[el.dataset.key];
+  itemBox.append(row);
+  return row;
+}
+const readItem = row => Object.fromEntries([...row.querySelectorAll('[data-key]')].map(el => [el.dataset.key, el.value]));
+// A link or draft with one service may hold its fields directly in the invoice data.
+const itemsOf = data => Array.isArray(data.items) && data.items.length ? data.items : [data];
+const readForm = () => ({ ...Object.fromEntries(new FormData(form)), items:[...itemBox.children].map(readItem) });
+
 // ---------- drawing ----------
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const money = cents => (cents/100).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
@@ -183,12 +214,14 @@ function wrap(text, width, size = 8, bold = false) {
 }
 
 function render() {
-  const d = Object.fromEntries(new FormData(form)), s = settings, cur = d.currency;
+  const d = readForm(), s = settings, cur = d.currency;
   const warn = [];
-  const net = Math.round((+d.qty || 0) * (+d.price || 0) * 100 + 1e-6);
+  const amounts = d.items.map(i => Math.round((+i.qty || 0) * (+i.price || 0) * 100 + 1e-6));
+  const net = amounts.reduce((a, b) => a + b, 0);
   const vat = Math.round(net * (+d.vatRate || 0) / 100 + 1e-6);
   const total = net + vat, iban = s['iban' + cur];
   let out = '';
+  const pages = [];
   const T = (x, y, str, o = {}) => {
     out += `<text x="${x}" y="${y.toFixed(2)}" xml:space="preserve" text-anchor="${o.anchor || 'start'}" style="font-size:${o.size || 8}px;${o.bold ? 'font-weight:bold;' : ''}${o.font ? 'font-family:' + o.font + ';' : ''}">${esc(str)}</text>`;
   };
@@ -225,6 +258,14 @@ function render() {
   T(304.73, 158.06 + r, 'Address / Адрес');
   r += Math.max(0, P(412.39, 158.06 + r, s.address, 130) - 2) * 9.6;
   let y = Math.max(l, r);   // total downward shift
+  // Draws a block. If it crosses the page end, draws it again at the top of a new page.
+  const block = (top, draw) => {
+    const before = out;
+    if (draw() <= 792) return;
+    pages.push(before);
+    out = ''; y = 50 - top;
+    draw();
+  };
 
   rule(65, 172.82 + y, 482, .5);
   T(541.3, 180.86 + y, `AMOUNT (${cur})`, BR);
@@ -232,88 +273,97 @@ function render() {
   T(541.3, 193.58 + y, `СТОЙНОСТ (${cur})`, BR);
   rule(65, 198.62 + y, 482, .5);
 
-  const itemTop = y;
-  let k = (P(70.82, 206.66 + y, d.descEn, 415, {}, 12.72) - 1) * 12.72;
-  y += k;
-  k = (P(70.82, 219.38 + y, d.descBg, 415, {}, 12.6) - 1) * 12.6;
-  y += k;
-  T(70.82, 231.98 + y, `Quantity: ${d.qty} ${d.unitEn} / Количество: ${d.qty} ${d.unitBg}`);
-  T(70.82, 244.7 + y, `Unit price / Единична цена: ${cur} ${money(Math.round((+d.price || 0)*100))}`);
-  T(541.3, 225.98 + (itemTop + y)/2, money(net), {anchor:'end', size:9});
-  rule(65, 249.74 + y, 482, .5);
-  rule(546.6, 198.62 + itemTop, .5, 51.6 + y - itemTop);
+  d.items.forEach((item, n) => block(198.62, () => {
+    const itemTop = y;
+    y += (P(70.82, 206.66 + y, item.descEn, 415, {}, 12.72) - 1) * 12.72;
+    y += (P(70.82, 219.38 + y, item.descBg, 415, {}, 12.6) - 1) * 12.6;
+    T(70.82, 231.98 + y, `Quantity: ${item.qty} ${item.unitEn} / Количество: ${item.qty} ${item.unitBg}`);
+    T(70.82, 244.7 + y, `Unit price / Единична цена: ${cur} ${money(Math.round((+item.price || 0)*100))}`);
+    T(541.3, 225.98 + (itemTop + y)/2, money(amounts[n]), {anchor:'end', size:9});
+    rule(65, 249.74 + y, 482, .5);
+    rule(546.6, 198.62 + itemTop, .5, 51.6 + y - itemTop);
+    y += 51.12;
+    return 198.62 + y;
+  }));
+  y -= 51.12;
 
-  if (cur !== 'EUR') {
-    const rate = +d.rate;
-    if (!rate) warn.push('Enter the exchange rate.');
-    const eur = c => rate ? money(Math.round(c / rate)) : '—';
-    const a = `Tax basis (EUR) / Данъчна основа (EUR): ${eur(net)}`;
-    ctx.font = `80px ${FAMILY}`;
-    T(70.82, 259.85 + y, a);
-    T(Math.max(267.72, 70.82 + ctx.measureText(a).width/10 + 11), 259.85 + y, `VAT (EUR) / ДДС (EUR): ${eur(vat)}`);
-    T(70.82, 272.57 + y, `BNB/ECB rate / Курс БНБ/ЕЦБ (${dmy(d.rateDate)}): 1 EUR = ${d.rate} ${cur}. Payable / За плащане: ${cur} ${money(total)}.`);
-  } else {
-    T(70.82, 259.85 + y, `Payable / За плащане: ${cur} ${money(total)}.`);
-  }
-  const boxTop = y;
-  rule(65, 277.2 + y, 482, .5);
+  block(249.74, () => {
+    if (d.reference) y += P(70.82, 259.85 + y, 'Reference / Основание: ' + d.reference, 470, {}, 12.72) * 12.72;
+    if (cur !== 'EUR') {
+      const rate = +d.rate;
+      if (!rate) warn.push('Enter the exchange rate.');
+      const eur = c => rate ? money(Math.round(c / rate)) : '—';
+      const a = `Tax basis (EUR) / Данъчна основа (EUR): ${eur(net)}`;
+      ctx.font = `80px ${FAMILY}`;
+      T(70.82, 259.85 + y, a);
+      T(Math.max(267.72, 70.82 + ctx.measureText(a).width/10 + 11), 259.85 + y, `VAT (EUR) / ДДС (EUR): ${eur(vat)}`);
+      T(70.82, 272.57 + y, `BNB/ECB rate / Курс БНБ/ЕЦБ (${dmy(d.rateDate)}): 1 EUR = ${d.rate} ${cur}. Payable / За плащане: ${cur} ${money(total)}.`);
+    } else {
+      T(70.82, 259.85 + y, `Payable / За плащане: ${cur} ${money(total)}.`);
+    }
+    const boxTop = y;
+    rule(65, 277.2 + y, 482, .5);
 
-  T(484.74, 285.65 + y, `TAX BASIS (${cur})`, BR);
-  T(70.82, 292.01 + y, 'VAT TREATMENT / ДАНЪЧНО ТРЕТИРАНЕ', B);
-  T(484.74, 298.37 + y, `ДАНЪЧНА ОСНОВА (${cur})`, BR);
-  T(541.3, 292.37 + y, money(net), {anchor:'end', size:9, bold:true});
-  const mid = {anchor:'middle'};
-  T(451.4, 310.97 + y, `VAT (${cur})`, mid);
-  T(451.4, 323.69 + y, `ДДС (${cur})`, mid);
-  T(541.3, 317.69 + y, money(vat), {anchor:'end', size:9});
-  y += (P(70.82, 310.97 + y, d.vatEn, 332) - 2) * 9.72;
-  y += (P(70.82, 333.29 + y, d.vatBg, 332) - 2) * 9.72;
+    T(484.74, 285.65 + y, `TAX BASIS (${cur})`, BR);
+    T(70.82, 292.01 + y, 'VAT TREATMENT / ДАНЪЧНО ТРЕТИРАНЕ', B);
+    T(484.74, 298.37 + y, `ДАНЪЧНА ОСНОВА (${cur})`, BR);
+    T(541.3, 292.37 + y, money(net), {anchor:'end', size:9, bold:true});
+    const mid = {anchor:'middle'};
+    T(451.4, 310.97 + y, `VAT (${cur})`, mid);
+    T(451.4, 323.69 + y, `ДДС (${cur})`, mid);
+    T(541.3, 317.69 + y, money(vat), {anchor:'end', size:9});
+    y += (P(70.82, 310.97 + y, d.vatEn, 332) - 2) * 9.72;
+    y += (P(70.82, 333.29 + y, d.vatBg, 332) - 2) * 9.72;
 
-  T(70.82, 367.61 + y, 'Account holder / Титуляр: ' + s.holder);
-  T(70.82, 380.21 + y, 'Bank address / Адрес на банката: ' + s.bankAddress);
-  T(70.82, 405.41 + y, 'Date of tax event / Дата на данъчното събитие');
-  T(255.17, 405.77 + y, dmy(d.taxDate), {bold:true, size:9});
-  const V = {bold:true, size:8.5};
-  T(70.82, 424.13 + y, 'Payment method / Начин на плащане');
-  P(255.17, 419.21 + y, `Bank transfer in ${cur} / Банков превод в ${cur}`, 130, V, 10.22);
-  T(70.82, 449.11 + y, 'Bank / Банка');
-  T(255.17, 442.75 + y, s.bankEn, V);
-  T(255.17, 455.95 + y, s.bankBg, V);
-  T(70.82, 470.95 + y, 'IBAN:', {size:7, font:'Verdana, DejaVu Sans'});
-  T(255.17, 469.75 + y, iban, {bold:true, size:9});
-  T(70.82, 483.19 + y, 'BIC (SWIFT)');
-  T(255.17, 483.55 + y, s.bic, {bold:true, size:9});
-  rule(412.4, 461 + y, .5, 28);
-  if (!iban) warn.push(`Set the IBAN for ${cur} in Settings.`);
+    T(70.82, 367.61 + y, 'Account holder / Титуляр: ' + s.holder);
+    T(70.82, 380.21 + y, 'Bank address / Адрес на банката: ' + s.bankAddress);
+    T(70.82, 405.41 + y, 'Date of tax event / Дата на данъчното събитие');
+    T(255.17, 405.77 + y, dmy(d.taxDate), {bold:true, size:9});
+    const V = {bold:true, size:8.5};
+    T(70.82, 424.13 + y, 'Payment method / Начин на плащане');
+    P(255.17, 419.21 + y, `Bank transfer in ${cur} / Банков превод в ${cur}`, 130, V, 10.22);
+    T(70.82, 449.11 + y, 'Bank / Банка');
+    T(255.17, 442.75 + y, s.bankEn, V);
+    T(255.17, 455.95 + y, s.bankBg, V);
+    T(70.82, 470.95 + y, 'IBAN:', {size:7, font:'Verdana, DejaVu Sans'});
+    T(255.17, 469.75 + y, iban, {bold:true, size:9});
+    T(70.82, 483.19 + y, 'BIC (SWIFT)');
+    T(255.17, 483.55 + y, s.bic, {bold:true, size:9});
+    rule(412.4, 461 + y, .5, 28);
+    if (!iban) warn.push(`Set the IBAN for ${cur} in Settings.`);
 
-  T(418.15, 511.27 + y, `TOTAL (${cur})`, {bold:true, size:9});
-  T(541.3, 511.27 + y, money(total), {bold:true, size:9, anchor:'end'});
-  T(418.15, 525.19 + y, `ОБЩО (${cur})`, {bold:true, size:9});
-  const [we, wb] = total < 1e11 ? words(total, cur) : ['', ''];
-  const ne = P(418.15, 538.03 + y, we, 124);
-  y += (ne - 2) * 9.72;
-  T(70.82, 558.91 + y, 'Amount in words / Словом');
-  y += (P(418.15, 560.35 + y, wb, 124) - 3) * 9.72;
-  rule(546.6, 277.2 + boxTop, .5, 307.5 + y - boxTop);
+    T(418.15, 511.27 + y, `TOTAL (${cur})`, {bold:true, size:9});
+    T(541.3, 511.27 + y, money(total), {bold:true, size:9, anchor:'end'});
+    T(418.15, 525.19 + y, `ОБЩО (${cur})`, {bold:true, size:9});
+    const [we, wb] = total < 1e11 ? words(total, cur) : ['', ''];
+    const ne = P(418.15, 538.03 + y, we, 124);
+    y += (ne - 2) * 9.72;
+    T(70.82, 558.91 + y, 'Amount in words / Словом');
+    y += (P(418.15, 560.35 + y, wb, 124) - 3) * 9.72;
+    rule(546.6, 277.2 + boxTop, .5, 307.5 + y - boxTop);
 
-  const C = {anchor:'middle'};
-  y += (P(306, 598.39 + y, s.chargesEn, 476, C) - 1) * 9.72;
-  y += (P(306, 611.14 + y, s.chargesBg, 470, C, 9.6) - 2) * 9.6;
-  T(304.73, 643.78 + y, 'Prepared by / Съставител');
-  T(70.82, 650.14 + y, 'Received by / Получател: ................................');
-  T(304.73, 656.38 + y, s.preparer);
-  out += `<rect x="65" y="${(665.8 + y).toFixed(2)}" width="482" height="42.3" fill="#4b7b8a"/>`;
-  const slogan = {size:7, font:'Verdana, DejaVu Sans'};
-  s.slogan.split('\n').forEach((t, i) => T(70.82, 685.42 + y + i*8.52, t, slogan));
-  T(541.3, 688.06 + y, s.thanks, R);
+    const C = {anchor:'middle'};
+    y += (P(306, 598.39 + y, s.chargesEn, 476, C) - 1) * 9.72;
+    y += (P(306, 611.14 + y, s.chargesBg, 470, C, 9.6) - 2) * 9.6;
+    T(304.73, 643.78 + y, 'Prepared by / Съставител');
+    T(70.82, 650.14 + y, 'Received by / Получател: ................................');
+    T(304.73, 656.38 + y, s.preparer);
+    out += `<rect x="65" y="${(665.8 + y).toFixed(2)}" width="482" height="42.3" fill="#4b7b8a"/>`;
+    const slogan = {size:7, font:'Verdana, DejaVu Sans'};
+    s.slogan.split('\n').forEach((t, i) => T(70.82, 685.42 + y + i*8.52, t, slogan));
+    T(541.3, 688.06 + y, s.thanks, R);
+    return 665.8 + 42.3 + y;
+  });
+  pages.push(out);
 
   if (!form.checkValidity()) warn.push('Check the number fields: no negative values, at most 2 decimals in the price.');
-  if (665.8 + 42.3 + y > 792) warn.push('The text does not fit on one page. Make it shorter.');
+  if (665.8 + 42.3 + y > 792) warn.push('The text does not fit on the page. Make it shorter.');
   if (!/^\d{10}$/.test(d.number)) warn.push('The invoice number must have 10 digits.');
-  if (!d.cName || !net || !d.date) warn.push('Enter the customer name, price and date.');
+  if (!d.cName || !d.date) warn.push('Enter the customer name and date.');
+  if (d.items.some((item, n) => !item.descEn.trim() || !amounts[n])) warn.push('Enter a description, quantity and price for each service.');
 
-  document.getElementById('preview').innerHTML = `<svg viewBox="0 0 612 792" xmlns="http://www.w3.org/2000/svg">${out}</svg>`;
-  document.getElementById('warn').textContent = warn.join('\n');
+  document.getElementById('preview').innerHTML = pages.map(p => `<svg viewBox="0 0 612 792" xmlns="http://www.w3.org/2000/svg">${p}</svg>`).join('');
+  document.getElementById('warn').textContent = [...new Set(warn)].join('\n');
   document.getElementById('print').disabled = warn.length > 0;
   document.title = `Invoice_${dmy(d.date).replaceAll('.','')}_${d.cName.trim().replace(/[\\/:*?"<>|\s]+/g,'_')}_${cur}`;
   if (edited) store('draft', d);
@@ -346,6 +396,21 @@ function listCustomers() {
 }
 document.getElementById('customers').onchange = e => { e.stopPropagation(); if (customers[e.target.value]) { fill(customers[e.target.value]); render(); } };
 form.addEventListener('input', e => { if (e.target.id !== 'customers') { edited = true; render(); } });
+document.getElementById('addItem').onclick = () => { addItem().querySelector('textarea').focus(); edited = true; render(); };
+itemBox.addEventListener('click', e => {
+  if (!e.target.matches('.remove')) return;
+  e.target.closest('.item').remove(); edited = true; render();
+});
+const toggle = document.getElementById('toggle');
+function collapse(on) {
+  document.body.classList.toggle('collapsed', on);
+  toggle.textContent = on ? '»' : '«';
+  toggle.title = on ? 'Show the panel' : 'Hide the panel';
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.setAttribute('aria-expanded', !on);
+}
+toggle.onclick = () => { const on = !document.body.classList.contains('collapsed'); collapse(on); store('collapsed', on); };
+collapse(load('collapsed', false) === true);
 form.addEventListener('submit', e => e.preventDefault());
 document.getElementById('print').onclick = () => {
   const d = Object.fromEntries(new FormData(form));
@@ -390,11 +455,13 @@ async function start() {
   }
   form.reset();
   fill(data);
+  itemBox.replaceChildren();
+  itemsOf(data).forEach(item => addItem(item ?? {}));
   await document.fonts.ready;
   render();
 }
 document.getElementById('copyLink').onclick = async e => {
-  await updateLink(Object.fromEntries(new FormData(form)));
+  await updateLink(readForm());
   await navigator.clipboard.writeText(location.href);
   e.target.textContent = 'Copied';
   setTimeout(() => e.target.textContent = 'Copy link', 1500);
