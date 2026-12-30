@@ -275,8 +275,14 @@ function render() {
 
   d.items.forEach((item, n) => block(198.62, () => {
     const itemTop = y;
-    y += (P(70.82, 206.66 + y, item.descEn, 415, {}, 12.72) - 1) * 12.72;
-    y += (P(70.82, 219.38 + y, item.descBg, 415, {}, 12.6) - 1) * 12.6;
+    const title = [item.descEn, item.descBg].filter(t => t.trim()).join(' / ');
+    if (wrap(title, 415).length === 1) {   // both languages fit on one line
+      T(70.82, 206.66 + y, title);
+      y -= 12.72;
+    } else {
+      y += (P(70.82, 206.66 + y, item.descEn, 415, {}, 12.72) - 1) * 12.72;
+      y += (P(70.82, 219.38 + y, item.descBg, 415, {}, 12.6) - 1) * 12.6;
+    }
     T(70.82, 231.98 + y, `Quantity: ${item.qty} ${item.unitEn} / Количество: ${item.qty} ${item.unitBg}`);
     T(70.82, 244.7 + y, `Unit price / Единична цена: ${cur} ${money(Math.round((+item.price || 0)*100))}`);
     T(541.3, 225.98 + (itemTop + y)/2, money(amounts[n]), {anchor:'end', size:9});
